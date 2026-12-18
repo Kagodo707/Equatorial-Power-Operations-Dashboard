@@ -936,7 +936,8 @@
         saifi: weightedAverage(rows,'saifi','active_customers') ?? simpleAverage(rows,'saifi'),
         saidi_hours: weightedAverage(rows,'saidi_hours','active_customers') ?? simpleAverage(rows,'saidi_hours'),
         planned_consumption_kwh: pcon || null, planned_revenue_usd: prev || null,
-        planned_arpu_usd: divide(prev || null, ac) ?? simpleAverage(rows,'planned_arpu_usd'),
+        // Lolwe's budget has no subscriber numbers, so a planned ARPU for Lolwe totals would not be comparable.
+        planned_arpu_usd: (rows.length === 1 && rows[0].site === 'Lolwe') ? null : (divide(prev || null, ac) ?? simpleAverage(rows,'planned_arpu_usd')),
         fuel_utilised_l: sum(rows,'fuel_utilised_l') || null, planned_fuel_l: sum(rows,'planned_fuel_l') || null,
         actual_opex_usd: sum(rows,'actual_opex_usd') || null, planned_opex_usd: sum(rows,'planned_opex_usd') || null,
         pv_generation_kwh: pv || null, dg_generation_kwh: dg || null, generation_kwh: gen || null, victron_consumption_kwh: vic || null, plant_output_kwh: plantOut || null
@@ -1422,7 +1423,7 @@
       ]}, options:stacked});
       makeChart('lolweEnergyChart','lolweEnergyChart',{type:'bar', data:{labels, datasets:[
         {label:'Plant generation (AlphaESS)', data:safeSeries(rows,'generation_kwh'), backgroundColor:COLOR.green},
-        {label:'Plant load', data:safeSeries(rows,'plant_load_kwh'), backgroundColor:COLOR.slate},
+        {label:'Plant output (AlphaESS)', data:safeSeries(rows,'plant_load_kwh'), backgroundColor:COLOR.slate},
         {label:'Customer consumption (SparkMeter)', data:safeSeries(rows,'consumption_kwh'), backgroundColor:COLOR.teal}
       ]}, options:chartOptions({suffix:' kWh', title:'Lolwe plant energy'})});
       makeChart('lolweAvailabilityChart','lolweAvailabilityChart',{type:'bar', data:{labels, datasets:[

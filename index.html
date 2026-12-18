@@ -303,11 +303,18 @@
     // without the alias/parsing logic below needing to know about currency at all.
     // Rate is UGX per USD, from the Lolwe master sheet's 1_FX_Rates tab (URA EoM).
     const LOLWE_FX_BY_MONTH_SORT = {
-      202601: 3602.82, 202602: 3599.64, 202603: 3756.41, 202604: 3732.86,
+      202601: 3558.45, 202602: 3599.64, 202603: 3756.41, 202604: 3732.86,
       202605: 3776.95, 202606: 3665.14, 202607: 3749.29, 202608: 3770.00,
-      202609: 3920.00,
-      202610: 3920.00 // provisional: September's URA rate until Finance enters October's
+      202609: 3920.00, 202610: 4349.76, 202611: 4308.10
     };
+    // A month Finance has not published a rate for yet (the current month) uses the
+    // latest earlier rate, so live revenue still shows. This is an internal dashboard,
+    // so tentative USD figures are acceptable; they are restated once Finance adds the rate.
+    function lolweFxFor(monthSort) {
+      if (LOLWE_FX_BY_MONTH_SORT[monthSort]) return LOLWE_FX_BY_MONTH_SORT[monthSort];
+      const earlier = Object.keys(LOLWE_FX_BY_MONTH_SORT).map(Number).filter(m => m < monthSort).sort((a,b) => b-a);
+      return earlier.length ? LOLWE_FX_BY_MONTH_SORT[earlier[0]] : null;
+    }
     const DRC_SITES = ['Bugarula', 'Bunyakiri', 'Buyumbu', 'Kashiraboba', 'Mugote'];
     const LOLWE_SITES = ['Butanira', 'Golofa', 'Kamwanga', 'Kandenge', 'Kisumu', 'Labolo Resort', 'Mwango', 'Mwangoda', 'Singila'];
 
@@ -644,7 +651,7 @@
           // Convert to USD using the month's rate; if a month has no published
           // rate yet, leave these fields null (pending) rather than show a
           // UGX figure mislabelled as USD.
-          const fx = LOLWE_FX_BY_MONTH_SORT[record.month_sort];
+          const fx = lolweFxFor(record.month_sort);
           record.revenue_usd = fx && record.revenue_usd !== null ? record.revenue_usd / fx : null;
           record.arpu_usd = fx && record.arpu_usd !== null ? record.arpu_usd / fx : null;
           record.planned_revenue_usd = fx && record.planned_revenue_usd !== null ? record.planned_revenue_usd / fx : null;
@@ -901,7 +908,7 @@
     function monthSortFromInput(value) { if (!value) return null; const [year, month] = value.split('-').map(Number); return year*100 + month; }
     function getDateRangeFromInputs() {
       let startSort = monthSortFromInput(document.getElementById('dateRangeStart').value) || 202601;
-      let endSort = monthSortFromInput(document.getElementById('dateRangeEnd').value) || 202603;
+      let endSort = monthSortFromInput(document.getElementById('dateRangeEnd').value) || latestAvailableSort || 209912;
       if (startSort > endSort) [startSort, endSort] = [endSort, startSort];
       return { startSort, endSort };
     }
@@ -1416,24 +1423,54 @@
       if ([...select.options].some(o => o.value === current)) select.value = current;
     }
 
-    async function initializeDashboard() {
-      let data = await loadData();
+    let dashboardRendered = false;
+    let latestAvailableSort = null;
+
+    function toMonthInput(sort) { return `${Math.floor(sort/100)}-${String(sort%100).padStart(2,'0')}`; }
+
+    // Set the From/To filters to the full range present in the data. On a
+    // refresh, only widen the "To" month when the user was already looking at
+    // the latest month, so a deliberately narrowed range is kept.
+    function syncDateRange(data, { initial=false } = {}) {
       const allMonths = uniqueSortedMonths(data.siteMonthly);
-      if (allMonths.length > 0) {
-        const first = allMonths[0], last = allMonths[allMonths.length-1];
-        document.getElementById('dateRangeStart').value = `${Math.floor(first.month_sort/100)}-${String(first.month_sort%100).padStart(2,'0')}`;
-        document.getElementById('dateRangeEnd').value = `${Math.floor(last.month_sort/100)}-${String(last.month_sort%100).padStart(2,'0')}`;
-      } else {
-        document.getElementById('dateRangeStart').value = '2026-01';
-        document.getElementById('dateRangeEnd').value = '2026-03';
+      if (!allMonths.length) return false;
+      const first = allMonths[0].month_sort, last = allMonths[allMonths.length-1].month_sort;
+      const startEl = document.getElementById('dateRangeStart'), endEl = document.getElementById('dateRangeEnd');
+      const currentEnd = monthSortFromInput(endEl.value);
+      if (initial || !startEl.value) startEl.value = toMonthInput(first);
+      if (initial || !currentEnd || currentEnd === latestAvailableSort || currentEnd < first) endEl.value = toMonthInput(last);
+      latestAvailableSort = last;
+      return true;
+    }
+
+    async function loadDataWithRetry() {
+      // Google's published CSVs occasionally return an empty or "Loading..."
+      // body on the first request; one retry avoids rendering an empty page.
+      let data = await loadData();
+      if (!data.siteMonthly.length) {
+        await new Promise(resolve => setTimeout(resolve, 2500));
+        data = await loadData();
+      }
+      return data;
+    }
+
+    async function initializeDashboard() {
+      let data = await loadDataWithRetry();
+      if (!syncDateRange(data, { initial:true })) {
+        const now = new Date();
+        document.getElementById('dateRangeStart').value = `${now.getFullYear()}-01`;
+        document.getElementById('dateRangeEnd').value = toMonthInput(now.getFullYear()*100 + now.getMonth() + 1);
       }
       populateSiteFilter(data.siteMonthly);
       updateDashboard(data);
+      dashboardRendered = data.siteMonthly.length > 0;
       ['siteFilter','dateRangeStart','dateRangeEnd'].forEach(id => document.getElementById(id).addEventListener('change', () => updateDashboard(data)));
       document.getElementById('refreshBtn').addEventListener('click', async () => {
-        data = await loadData();
+        data = await loadDataWithRetry();
+        syncDateRange(data);
         populateSiteFilter(data.siteMonthly);
         updateDashboard(data);
+        dashboardRendered = dashboardRendered || data.siteMonthly.length > 0;
       });
     }
 
@@ -1441,8 +1478,24 @@
       console.error(error);
       setStatus('Runtime error', 'The dashboard script hit an error before rendering.', error?.message || String(error));
     }
-    window.addEventListener('error', (event) => showFatalError(event.error || new Error(event.message || 'Unknown browser error')));
-    window.addEventListener('unhandledrejection', (event) => showFatalError(event.reason || new Error('Unhandled promise rejection')));
+    // Only treat errors from this page's own script as dashboard failures.
+    // Browser extensions and third-party scripts also raise window errors
+    // (e.g. "Cannot read properties of undefined (reading 'm_ID')"); those
+    // must not replace a working dashboard with a "Runtime error" banner.
+    function isOwnScriptError(event) {
+      const file = event?.filename || '';
+      if (!file) return !!event?.error;
+      return file.split('#')[0].split('?')[0] === location.href.split('#')[0].split('?')[0];
+    }
+    window.addEventListener('error', (event) => {
+      if (!isOwnScriptError(event)) { console.warn('Ignored external script error:', event.message); return; }
+      if (dashboardRendered) { console.error(event.error || event.message); return; }
+      showFatalError(event.error || new Error(event.message || 'Unknown browser error'));
+    });
+    window.addEventListener('unhandledrejection', (event) => {
+      if (dashboardRendered) { console.error(event.reason); return; }
+      showFatalError(event.reason || new Error('Unhandled promise rejection'));
+    });
     initializeDashboard().catch(showFatalError);
   </script>
 </body>

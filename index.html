@@ -703,7 +703,16 @@
           power_on_hours: pick(row, 'power_on_hours_day'),
           power_off_hours: pick(row, 'power_off_hours_day'),
           active_customers: pick(row, 'active_customers'),
-          sf_subscribers: pick(row, 'sf_subscribers')
+          sf_subscribers: pick(row, 'sf_subscribers'),
+          planned_revenue_usd: pick(row, 'planned_revenue_usd'),
+          planned_consumption_kwh: pick(row, 'planned_consumption_kwh'),
+          households_kwh: pick(row, 'households_kwh'),
+          businesses_kwh: pick(row, 'businesses_kwh'),
+          institutions_kwh: pick(row, 'institutions_kwh'),
+          arpu_usd: pick(row, 'arpu_usd'),
+          uptime_pct: pick(row, 'uptime'),
+          saifi: pick(row, 'saifi'),
+          saidi_hours: pick(row, 'saidi_hours')
         };
       }).filter(Boolean).sort((a, b) => a.month_sort - b.month_sort);
     }
@@ -915,11 +924,11 @@
     function aggregateRows(rows) {
       if (!rows.length) return { month:'—',month_sort:null,site:'—',active_customers:null,consumption_kwh:null,revenue_usd:null,arpu_usd:null,consumption_per_user_kwh:null,uptime_pct:null,downtime_pct:null,outages:null,saifi:null,saidi_hours:null,planned_consumption_kwh:null,planned_revenue_usd:null,planned_arpu_usd:null,fuel_utilised_l:null,planned_fuel_l:null,pv_generation_kwh:null,dg_generation_kwh:null,generation_kwh:null,victron_consumption_kwh:null };
       const ac = sum(rows,'active_customers'), rev = sum(rows,'revenue_usd'), con = sum(rows,'consumption_kwh'), prev = sum(rows,'planned_revenue_usd'), pcon = sum(rows,'planned_consumption_kwh');
-      const pv = sum(rows,'pv_generation_kwh'), dg = sum(rows,'dg_generation_kwh'), gen = sum(rows,'generation_kwh') || ((pv||0)+(dg||0)), vic = sum(rows,'victron_consumption_kwh');
+      const pv = sum(rows,'pv_generation_kwh'), dg = sum(rows,'dg_generation_kwh'), gen = sum(rows,'generation_kwh') || ((pv||0)+(dg||0)), vic = sum(rows,'victron_consumption_kwh'), plantOut = vic + sum(rows,'plant_load_kwh');
       return {
         month: rows[0]?.month || '—', month_sort: rows[0]?.month_sort || null, site: rows.length === 1 ? rows[0].site : 'Portfolio',
         active_customers: ac || null, consumption_kwh: con || null, revenue_usd: rev || null,
-        arpu_usd: divide(rev, ac) ?? simpleAverage(rows,'arpu_usd'),
+        arpu_usd: (rows.length === 1 && rows[0].arpu_usd !== null && rows[0].arpu_usd !== undefined) ? rows[0].arpu_usd : (divide(rev, ac) ?? simpleAverage(rows,'arpu_usd')),
         consumption_per_user_kwh: divide(con, ac) ?? simpleAverage(rows,'consumption_per_user_kwh'),
         uptime_pct: weightedAverage(rows,'uptime_pct','active_customers') ?? simpleAverage(rows,'uptime_pct'),
         downtime_pct: weightedAverage(rows,'downtime_pct','active_customers') ?? simpleAverage(rows,'downtime_pct'),
@@ -927,10 +936,10 @@
         saifi: weightedAverage(rows,'saifi','active_customers') ?? simpleAverage(rows,'saifi'),
         saidi_hours: weightedAverage(rows,'saidi_hours','active_customers') ?? simpleAverage(rows,'saidi_hours'),
         planned_consumption_kwh: pcon || null, planned_revenue_usd: prev || null,
-        planned_arpu_usd: divide(prev, ac) ?? simpleAverage(rows,'planned_arpu_usd'),
+        planned_arpu_usd: divide(prev || null, ac) ?? simpleAverage(rows,'planned_arpu_usd'),
         fuel_utilised_l: sum(rows,'fuel_utilised_l') || null, planned_fuel_l: sum(rows,'planned_fuel_l') || null,
         actual_opex_usd: sum(rows,'actual_opex_usd') || null, planned_opex_usd: sum(rows,'planned_opex_usd') || null,
-        pv_generation_kwh: pv || null, dg_generation_kwh: dg || null, generation_kwh: gen || null, victron_consumption_kwh: vic || null
+        pv_generation_kwh: pv || null, dg_generation_kwh: dg || null, generation_kwh: gen || null, victron_consumption_kwh: vic || null, plant_output_kwh: plantOut || null
       };
     }
     function aggregateByMonth(rows) {
@@ -944,6 +953,36 @@
         return { month_sort:Number(k), month:set[0].month, households_kwh:sum(set,'households_kwh'), businesses_kwh:sum(set,'businesses_kwh'), institutions_kwh:sum(set,'institutions_kwh'), reported_total_kwh:sum(set,'reported_total_kwh') };
       }).sort((a,b) => a.month_sort - b.month_sort);
     }
+    // Lolwe totals come from the Lolwe Monthly Master (Finance's basis: revenue incl. ice, AlphaESS
+    // plant energy, master SparkMeter consumption, customers and reliability). Village rows stay in
+    // use for village views, the site comparison and the table, but portfolio totals use the master.
+    function lolweMasterAsSiteRows(masterRows) {
+      return (masterRows || []).filter(m => m.revenue_usd !== null || m.consumption_kwh !== null).map(m => ({
+        month: m.month, month_sort: m.month_sort, site: 'Lolwe',
+        consumption_kwh: m.consumption_kwh, revenue_usd: m.revenue_usd, active_customers: m.active_customers,
+        arpu_usd: m.arpu_usd, consumption_per_user_kwh: divide(m.consumption_kwh, m.active_customers),
+        uptime_pct: m.uptime_pct, downtime_pct: m.uptime_pct === null ? null : 100 - m.uptime_pct,
+        saifi: m.saifi, saidi_hours: m.saidi_hours, outages: null,
+        planned_consumption_kwh: m.planned_consumption_kwh, planned_revenue_usd: m.planned_revenue_usd, planned_arpu_usd: null,
+        generation_kwh: m.generation_kwh, plant_load_kwh: m.plant_load_kwh, victron_consumption_kwh: null
+      }));
+    }
+    function substituteLolweMaster(rows, masterRows) {
+      const master = lolweMasterAsSiteRows(masterRows);
+      const covered = new Set(master.map(m => m.month_sort));
+      const kept = rows.filter(r => !(LOLWE_SITES.includes(canonicalizeSiteName(r.site)) && covered.has(r.month_sort)));
+      return [...kept, ...master];
+    }
+    function lolweMasterAsCategoricalRows(masterRows) {
+      return (masterRows || []).filter(m => m.households_kwh !== null || m.businesses_kwh !== null).map(m => ({
+        month: m.month, month_sort: m.month_sort, site: 'Lolwe',
+        households_kwh: m.households_kwh, businesses_kwh: m.businesses_kwh, institutions_kwh: m.institutions_kwh, reported_total_kwh: null
+      }));
+    }
+    const CURRENT_MONTH_SORT = (() => { const d = new Date(); return d.getFullYear()*100 + d.getMonth() + 1; })();
+    function isPartialMonth(monthSort) { return monthSort !== null && monthSort >= CURRENT_MONTH_SORT; }
+    function monthLabelWithStatus(month, monthSort) { return isPartialMonth(monthSort) ? `${month} (to date)` : month; }
+
     function latestRowsForMonth(rows, monthSort, selectedSite='All Sites') {
       return rows.filter(r => r.month_sort === monthSort && isInScope(r.site, selectedSite));
     }
@@ -1032,11 +1071,11 @@
       return {
         latest,
         cards: [
-          {label:'Revenue', value: formatNumber(latest.revenue_usd,0,'$'), sub: achRev === null ? `${latest.month} actual` : `${formatNumber(achRev*100,1,'','%')} of plan`},
-          {label:'Energy delivered', value:`${formatNumber(latest.consumption_kwh,0)} kWh`, sub: achCon === null ? `${latest.month} actual` : `${formatNumber(achCon*100,1,'','%')} of plan`},
+          {label:'Revenue', value: formatNumber(latest.revenue_usd,0,'$'), sub: achRev === null ? `${monthLabelWithStatus(latest.month, latest.month_sort)} actual` : `${formatNumber(achRev*100,1,'','%')} of plan${isPartialMonth(latest.month_sort) ? ' (month to date)' : ''}`},
+          {label:'Energy delivered', value:`${formatNumber(latest.consumption_kwh,0)} kWh`, sub: achCon === null ? `${monthLabelWithStatus(latest.month, latest.month_sort)} actual` : `${formatNumber(achCon*100,1,'','%')} of plan${isPartialMonth(latest.month_sort) ? ' (month to date)' : ''}`},
           {label:'Active customers', value:formatNumber(latest.active_customers,0), sub:`Connections active in ${latest.month}`},
           {label:'Service availability', value: formatNumber(latest.uptime_pct,1,'','%'), sub:`Downtime ${formatNumber(latest.downtime_pct,1,'','%')}`},
-          {label:'ARPU', value: formatNumber(latest.arpu_usd,2,'$'), sub: latest.planned_arpu_usd === null ? 'Revenue per active customer' : `Plan ${formatNumber(latest.planned_arpu_usd,2,'$')}`},
+          {label:'ARPU', value: formatNumber(latest.arpu_usd,2,'$'), sub: (latest.planned_arpu_usd === null || !latest.planned_arpu_usd) ? 'Revenue per active customer' : `Plan ${formatNumber(latest.planned_arpu_usd,2,'$')}`},
           {label:'Energy per customer', value:`${formatNumber(latest.consumption_per_user_kwh,2)} kWh`, sub:'Monthly consumption intensity'},
           {label:'SAIFI', value: formatNumber(latest.saifi,2), sub:'Interruptions per customer'},
           {label:'SAIDI', value:`${formatNumber(latest.saidi_hours,1)} h`, sub:'Interruption hours per customer'}
@@ -1074,7 +1113,7 @@
     }
     function arpuPhrase(row) {
       if (row.arpu_usd === null || row.arpu_usd === undefined) return '';
-      const gap = row.planned_arpu_usd !== null && row.planned_arpu_usd !== undefined ? row.arpu_usd - row.planned_arpu_usd : null;
+      const gap = row.planned_arpu_usd ? row.arpu_usd - row.planned_arpu_usd : null;
       const planText = gap === null ? '' : ` (${gap >= 0 ? 'above' : 'below'} plan by <strong>${formatNumber(Math.abs(gap),2,'$')}</strong>)`;
       return `ARPU was <strong>${formatNumber(row.arpu_usd,2,'$')}</strong>${planText}`;
     }
@@ -1135,7 +1174,7 @@
         reliability ? `reliability was ${reliability}` : '',
         category
       ].filter(Boolean).join('; ');
-      return `<strong>${site} - ${month}:</strong> ${details}.`;
+      return `<strong>${site} - ${escapeHtml(monthLabelWithStatus(row.month, row.month_sort))}:</strong> ${details}.`;
     }
     function selectedSiteInsights(scopeRows, categoricalRows, selectedSite) {
       const monthly = aggregateByMonth(scopeRows);
@@ -1168,7 +1207,8 @@
       const byConsumption = [...latestRows].sort((a,b) => (b.consumption_kwh || 0) - (a.consumption_kwh || 0));
       const byRevenue = [...latestRows].sort((a,b) => (b.revenue_usd || 0) - (a.revenue_usd || 0));
       const reliabilityRisk = [...latestRows].filter(r => r.uptime_pct !== null).sort((a,b) => a.uptime_pct - b.uptime_pct)[0];
-      insights.push(`<strong>${escapeHtml(latest.month)} result:</strong> ${latestRows.length} sites delivered <strong>${formatNumber(latest.consumption_kwh,0)} kWh</strong> and <strong>${formatNumber(latest.revenue_usd,0,'$')}</strong> revenue${consumptionTrend ? `; energy was ${consumptionTrend}` : ''}${achievementPhrase(latest.revenue_usd, latest.planned_revenue_usd)}.`);
+      const unit = latestRows.every(r => LOLWE_SITES.includes(canonicalizeSiteName(r.site))) ? 'villages' : 'sites';
+      insights.push(`<strong>${escapeHtml(monthLabelWithStatus(latest.month, latest.month_sort))} result:</strong> ${latestRows.length} ${unit} delivered <strong>${formatNumber(latest.consumption_kwh,0)} kWh</strong> and <strong>${formatNumber(latest.revenue_usd,0,'$')}</strong> revenue${consumptionTrend ? `; energy was ${consumptionTrend}` : ''}${achievementPhrase(latest.revenue_usd, latest.planned_revenue_usd)}.`);
       const periodRevenue = sum(monthly,'revenue_usd'), periodRevenuePlan = sum(monthly,'planned_revenue_usd');
       const periodEnergy = sum(monthly,'consumption_kwh'), periodEnergyPlan = sum(monthly,'planned_consumption_kwh');
       insights.push(`<strong>Selected-period result (${escapeHtml(reportingPeriodLabel(monthly))}):</strong> portfolio revenue totalled <strong>${formatNumber(periodRevenue,0,'$')}</strong> against ${formatNumber(periodRevenuePlan,0,'$')} planned (<strong>${achievementValue(periodRevenue,periodRevenuePlan)}</strong>); energy delivered was <strong>${formatNumber(periodEnergy,0)} kWh</strong> against ${formatNumber(periodEnergyPlan,0)} kWh planned (<strong>${achievementValue(periodEnergy,periodEnergyPlan)}</strong>).`);
@@ -1246,7 +1286,7 @@
     }
 
     function updateMeta(latest, selectedSite, monthlyRows) {
-      document.getElementById('latestMonthBadge').textContent = latest.month || '—';
+      document.getElementById('latestMonthBadge').textContent = latest.month ? monthLabelWithStatus(latest.month, latest.month_sort) : '—';
       const period = reportingPeriodLabel(monthlyRows);
       document.getElementById('scopeBadge').textContent = `${scopeLabel(selectedSite)} scope · ${period}. The reporting window expands with the source data.`;
     }
@@ -1257,9 +1297,16 @@
       const siteRowsDateRange = filterByDateRange(data.siteMonthly, startSort, endSort);
       const catRowsDateRange = filterByDateRange(data.categorical, startSort, endSort);
 
-      const scopeRows = siteRowsDateRange.filter(r => isInScope(r.site, selectedSite));
+      const lolweAggregate = selectedSite === 'All Sites' || selectedSite === 'Lolwe Portfolio';
+      const masterInRange = filterByDateRange(data.lolweMaster || [], startSort, endSort);
+      const villageScopeRows = siteRowsDateRange.filter(r => isInScope(r.site, selectedSite));
+      const scopeRows = lolweAggregate ? substituteLolweMaster(villageScopeRows, masterInRange) : villageScopeRows;
       let scopeCategorical = catRowsDateRange.filter(r => !r.site || isInScope(r.site, selectedSite));
-      if (!isAggregateScope(selectedSite) && !scopeCategorical.length) scopeCategorical = [...catRowsDateRange];
+      if (lolweAggregate) {
+        const masterCat = lolweMasterAsCategoricalRows(masterInRange);
+        const covered = new Set(masterCat.map(m => m.month_sort));
+        scopeCategorical = [...scopeCategorical.filter(r => !(LOLWE_SITES.includes(canonicalizeSiteName(r.site)) && covered.has(r.month_sort))), ...masterCat];
+      }
 
       const monthlyScope = aggregateByMonth(scopeRows);
       document.getElementById('currentSiteDisplay').textContent = `${scopeLabel(selectedSite)} · Reporting through ${monthlyScope.at(-1)?.month || '—'}`;
@@ -1280,12 +1327,19 @@
       document.getElementById('insightsList').innerHTML = buildInsights(scopeRows, isAggregateScope(selectedSite) ? comparisonRows : latestRowsForMonth(scopeRows, latestMonthSort(scopeRows), selectedSite), scopeCategorical, selectedSite).map(item => `<li>${item}</li>`).join('');
       renderOpsCommentary(data.commentary || [], compareMonthSort, comparisonMonth);
 
+      // Generation and plant output are plant-side meters: Victron at the DRC sites, AlphaESS at Lolwe.
+      // Customer consumption is SparkMeter. A village has no plant meter of its own, so only its
+      // SparkMeter series shows. Empty series are dropped rather than drawn as zero.
+      const drcScope = selectedSite === 'All Sites' || selectedSite === 'DRC Portfolio' || DRC_SITES.includes(canonicalizeSiteName(selectedSite));
+      const plantSource = lolweAggregate && drcScope ? 'Victron (DRC) · AlphaESS (Lolwe)' : drcScope ? 'Victron' : 'AlphaESS';
+      const energySeries = [
+        {label:`Generation (${plantSource})`, data:safeSeries(monthlyScope,'generation_kwh'), backgroundColor:COLOR.blue},
+        {label:`Plant output (${plantSource})`, data:safeSeries(monthlyScope,'plant_output_kwh'), backgroundColor:COLOR.slate},
+        {label:'Customer consumption (SparkMeter)', data:safeSeries(monthlyScope,'consumption_kwh'), backgroundColor:COLOR.teal}
+      ].filter(d => d.data.some(v => v !== null && v !== undefined));
       makeChart('generationConsumptionChart','generationConsumptionChart',{
         type:'bar',
-        data:{labels:monthlyScope.map(r=>r.month), datasets:[
-          {label:'Generation (kWh)', data:safeSeries(monthlyScope,'generation_kwh'), backgroundColor:COLOR.blue},
-          {label:'Victron Consumption (kWh)', data:monthlyScope.map(r=>r.victron_consumption_kwh ?? r.consumption_kwh ?? null), backgroundColor:COLOR.teal}
-        ]},
+        data:{labels:monthlyScope.map(r=>r.month), datasets:energySeries},
         options:chartOptions({suffix:' kWh', title:chartTitles.generationConsumptionTitle})
       });
 
@@ -1322,6 +1376,7 @@
         || LOLWE_SITES.includes(canonicalizeSiteName(selectedSite)));
 
       const categoryMonthly = aggregateCategorical(scopeCategorical);
+      if (!categoryMonthly.length) setText('categoryTitle', `${scopeLabel(selectedSite)}: no customer-segment split recorded for this site`);
       makeChart('categoryChart','categoryChart',{
         type:'bar',
         data:{labels:categoryMonthly.map(r=>r.month), datasets:[
